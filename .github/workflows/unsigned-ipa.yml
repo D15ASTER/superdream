@@ -1,0 +1,62 @@
+name: Unsigned IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    # The console uses iOS 27.1 layout APIs and needs Xcode 27.2.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Select Xcode 27.2 and tools
+        run: |
+          set -eu
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          command -v cmake || brew install cmake
+          command -v xcodegen || brew install xcodegen
+          python3 -V
+          cmake --version
+          xcodegen --version
+          xcrun --sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun --sdk iphoneos metal --version
+      - name: Set up the phone build
+        run: |
+          set -eu
+          ./setup phone
+      - name: Build the unsigned app
+        run: |
+          set -eu
+          xcodebuild -project ios/superdream.xcodeproj -scheme superdream -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package the unsigned IPA
+        run: |
+          set -eu
+          products=build/Build/Products/Release-iphoneos
+          ls -la "$products"
+          apps=$(find "$products" -maxdepth 1 -name '*.app' -type d)
+          echo "$apps"
+          test "$(printf '%s\n' "$apps" | grep -c .)" -eq 1
+          app=$(basename "$apps")
+          rev=$(tr -d '[:space:]' < REVISION 2>/dev/null || true)
+          if [ -z "$rev" ]; then rev=$(git rev-parse --short HEAD); fi
+          stage="$RUNNER_TEMP/ipa"
+          rm -rf "$stage"
+          mkdir -p "$stage/Payload" "$GITHUB_WORKSPACE/out"
+          ditto "$apps" "$stage/Payload/$app"
+          ipa="$GITHUB_WORKSPACE/out/superdream-$rev-unsigned.ipa"
+          (cd "$stage" && zip -qry "$ipa" Payload)
+          ls -la "$GITHUB_WORKSPACE/out"
+          unzip -l "$ipa" | head -40
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: superdream-unsigned-ipa
+          path: out/*.ipa
+          if-no-files-found: error
+          compression-level: 0
